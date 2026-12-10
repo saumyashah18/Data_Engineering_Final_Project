@@ -1,36 +1,43 @@
+
 services:
   namenode:
+    profiles: ["master"]
     image: apache/hadoop:3
-    hostname: namenode
+    network_mode: host
     command: ["hdfs", "namenode"]
-    ports:
-      - "9870:9870"
-    env_file:
-      - ./config
+    env_file: [./config.multi]
     environment:
       ENSURE_NAMENODE_DIR: "/tmp/hadoop-root/dfs/name"
+      CORE-SITE.XML_fs.defaultFS: "hdfs://${MASTER_IP}:8020"
+      HDFS-SITE.XML_dfs.namenode.rpc-address: "${MASTER_IP}:8020"
+      HDFS-SITE.XML_dfs.namenode.rpc-bind-host: "0.0.0.0"
+      HDFS-SITE.XML_dfs.namenode.http-bind-host: "0.0.0.0"
+
+  resourcemanager:
+    profiles: ["master"]
+    image: apache/hadoop:3
+    network_mode: host
+    command: ["yarn", "resourcemanager"]
+    env_file: [./config.multi]
+    environment:
+      CORE-SITE.XML_fs.defaultFS: "hdfs://${MASTER_IP}:8020"
+      YARN-SITE.XML_yarn.resourcemanager.hostname: "${MASTER_IP}"
 
   datanode:
     image: apache/hadoop:3
+    network_mode: host
     command: ["hdfs", "datanode"]
-    env_file:
-      - ./config
-    depends_on:
-      - namenode
-
-  resourcemanager:
-    image: apache/hadoop:3
-    hostname: resourcemanager
-    command: ["yarn", "resourcemanager"]
-    ports:
-      - "8088:8088"
-    env_file:
-      - ./config
+    env_file: [./config.multi]
+    environment:
+      CORE-SITE.XML_fs.defaultFS: "hdfs://${MASTER_IP}:8020"
+      HDFS-SITE.XML_dfs.datanode.hostname: "${MY_IP}"
 
   nodemanager:
     image: apache/hadoop:3
+    network_mode: host
     command: ["yarn", "nodemanager"]
-    env_file:
-      - ./config
-    depends_on:
-      - resourcemanager
+    env_file: [./config.multi]
+    environment:
+      CORE-SITE.XML_fs.defaultFS: "hdfs://${MASTER_IP}:8020"
+      YARN-SITE.XML_yarn.resourcemanager.hostname: "${MASTER_IP}"
+      YARN-SITE.XML_yarn.nodemanager.hostname: "${MY_IP}"
