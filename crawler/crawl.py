@@ -13,7 +13,7 @@ from playwright.async_api import async_playwright
 # --------------------------------------------------
 
 SOURCE = "City of Heidelberg"
-SOURCE_URL = "https://www.heidelberg.de/HD/Leben/Veranstaltungskalender.html"
+SOURCE_URL = "https://www.heidelberg.de/HD/Leben/veranstaltungskalender.html"
 
 BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "output" / "city_heidelberg"
