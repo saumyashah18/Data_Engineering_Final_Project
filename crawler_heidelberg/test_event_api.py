@@ -1,44 +1,55 @@
-import requests
+from playwright.sync_api import sync_playwright
 import json
 import os
 
-url = "https://mein.toubiz.de/api/v1/eventDates?include%5B0%5D=mainImage&include%5B1%5D=price&sorting%5Bproperty%5D=date&unlicensed=1&includeRangeDates=0&includeDateIntervals=0&filter%5BclientIncludingManaged%5D=current&filter%5Belement%5D=&filter%5Bdate%5D%5Bafter%5D=today&filter%5Bdate%5D%5Bbefore%5D=&filter%5Bdate%5D%5BincludeOnDemand%5D=1&preview=266x312&pagination%5BpageSize%5D=12&pagination%5Bpage%5D=1&withChannelContext=1&language=de"
-
-headers = {
-    "User-Agent": "Mozilla/5.0"
-}
-
-response = requests.get(url, headers=headers, timeout=30)
-
-print("Status:", response.status_code)
-print("Content-Type:", response.headers.get("content-type"))
-
-response.raise_for_status()
-
-data = response.json()
+URL = "https://www.heidelberg-marketing.de/veranstaltungen/veranstaltungskalender"
 
 os.makedirs("output", exist_ok=True)
 
-with open("output/api_page1.json", "w", encoding="utf-8") as f:
-    json.dump(data, f, ensure_ascii=False, indent=2)
+with sync_playwright() as p:
+    browser = p.chromium.launch(headless=False)
+    context = browser.new_context()
+    page = context.new_page()
 
-print("\nTop-level JSON type:", type(data).__name__)
+    captured = []
 
-if isinstance(data, dict):
-    print("Top-level keys:", list(data.keys()))
+    def handle_response(response):
+        if "eventDates" in response.url:
+            print("\nEVENT API FOUND!")
+            print("Status:", response.status)
+            print("URL:", response.url)
 
-    for key, value in data.items():
-        if isinstance(value, list):
-            print(f"\nList found under '{key}'")
-            print("Number of items:", len(value))
+            try:
+                data = response.json()
+                captured.append(data)
 
-            if value:
-                print("\nFirst event:")
-                print(json.dumps(value[0], ensure_ascii=False, indent=2)[:5000])
+                filename = f"output/event_api_{len(captured)}.json"
+                with open(filename, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
 
-elif isinstance(data, list):
-    print("Number of items:", len(data))
-    if data:
-        print(json.dumps(data[0], ensure_ascii=False, indent=2)[:5000])
+                print("Saved:", filename)
+                print("Response type:", type(data).__name__)
 
-print("\nFull response saved to output/api_page1.json")
+                if isinstance(data, dict):
+                    print("Keys:", list(data.keys()))
+
+                print("Preview:")
+                print(json.dumps(data, ensure_ascii=False, indent=2)[:2500])
+
+            except Exception as e:
+                print("Could not read JSON:", e)
+
+    page.on("response", handle_response)
+
+    print("Opening Heidelberg Marketing calendar...")
+    page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+
+    print("\nWait for the calendar to load.")
+    print("If a cookie banner appears, accept cookies in the browser.")
+    page.wait_for_timeout(15000)
+
+    print("\nCaptured event API responses:", len(captured))
+    print("Press Enter in this terminal when finished.")
+    input()
+
+    browser.close()
