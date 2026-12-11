@@ -9,12 +9,11 @@ from urllib.parse import urljoin, urlparse, urldefrag
 from playwright.sync_api import sync_playwright
 
 
-# --------------------------------------------------
+# ==========================================
 # CONFIGURATION
-# --------------------------------------------------
+# ==========================================
 
 SOURCE = "Heidelberg Marketing"
-
 BASE_URL = "https://www.heidelberg-marketing.de"
 
 LISTING_URLS = [
@@ -25,17 +24,22 @@ LISTING_URLS = [
 OUTPUT_DIR = Path("output")
 OUTPUT_FILE = OUTPUT_DIR / "heidelberg_marketing_events.jsonl"
 
-# Maximum number of genuine event pages to process.
-# This is a limit, NOT a guarantee that the website has 800.
 MAX_RECORDS = 800
+MAX_SCROLLS = 15
+DELAY_SECONDS = 2
 
-PAGE_TIMEOUT = 60000
-WAIT_AFTER_LOAD = 2000
+EXCLUDED_SLUGS = {
+    "veranstaltungskalender",
+    "partner-werden",
+    "faq",
+    "bewerbungsformulare",
+    "veranstaltungen",
+}
 
 
-# --------------------------------------------------
-# TEXT AND URL HELPERS
-# --------------------------------------------------
+# ==========================================
+# COMMON FUNCTIONS
+# ==========================================
 
 def clean_text(value):
     if not value:
@@ -62,7 +66,6 @@ def normalize_url(url):
     ):
         return None
 
-    # Remove query parameters to avoid duplicate URLs.
     return parsed._replace(
         query="",
         fragment=""
@@ -74,56 +77,37 @@ def is_event_url(url):
         return False
 
     parsed = urlparse(url)
+    path = parsed.path.lower().rstrip("/")
 
-    # Only individual Heidelberg Marketing event pages.
-    return bool(
-        re.match(
-            r"^/veranstaltungen/[^/]+/?$",
-            parsed.path,
-            re.IGNORECASE
-        )
-    )
+    if not path.startswith("/veranstaltungen/"):
+        return False
 
+    slug = path.split("/")[-1]
 
-# --------------------------------------------------
-# DISCOVER EVENT LINKS
-# --------------------------------------------------
+    if slug in EXCLUDED_SLUGS:
+        return False
 
-def extract_urls_from_json(data, found_urls):
-    """
-    Recursively inspect JSON responses for event URLs.
-    """
+    if any(word in path for word in (
+        "partner-werden",
+        "bewerbungsformulare",
+        "/faq",
+        "veranstaltungskalender",
+    )):
+        return False
 
-    if isinstance(data, dict):
-        for value in data.values():
-            extract_urls_from_json(value, found_urls)
-
-    elif isinstance(data, list):
-        for value in data:
-            extract_urls_from_json(value, found_urls)
-
-    elif isinstance(data, str):
-        matches = re.findall(
-            r"""https?://[^\s"'<>]+|/veranstaltungen/[^\s"'<>]+""",
-            data
-        )
-
-        for match in matches:
-            url = normalize_url(match)
-
-            if url and is_event_url(url):
-                found_urls.add(url)
+    return True
 
 
-def collect_links(page, discovered_urls):
-    """
-    Collect event links from visible page anchors.
-    """
+# ==========================================
+# COLLECT EVENT URLS
+# ==========================================
+
+def collect_links_from_frame(frame, event_urls):
 
     try:
-        links = page.locator("a[href]").evaluate_all(
+        links = frame.locator("a[href]").evaluate_all(
             """
-            anchors => anchors.map(a => ({
+            elements => elements.map(a => ({
                 href: a.href,
                 text: (a.innerText || a.textContent || '').trim()
             }))
@@ -131,111 +115,195 @@ def collect_links(page, discovered_urls):
         )
 
         for item in links:
-            url = normalize_url(item.get("href"))
+
+            url = normalize_url(item["href"])
 
             if url and is_event_url(url):
-                discovered_urls.add(url)
+                event_urls.add(url)
 
-    except Exception as error:
-        print("Could not collect page links:", error)
+    except Exception:
+        pass
 
 
-def open_listing_page(page, listing_url, discovered_urls):
-    print("\nOpening listing:", listing_url)
+def collect_all_frame_links(page, event_urls):
 
-    try:
-        page.goto(
-            listing_url,
-            wait_until="domcontentloaded",
-            timeout=PAGE_TIMEOUT
+    # Main page and all available embedded frames.
+    for frame in page.frames:
+        collect_links_from_frame(frame, event_urls)
+
+
+def extract_urls_from_json(data, event_urls):
+
+    if isinstance(data, dict):
+
+        for value in data.values():
+            extract_urls_from_json(value, event_urls)
+
+    elif isinstance(data, list):
+
+        for value in data:
+            extract_urls_from_json(value, event_urls)
+
+    elif isinstance(data, str):
+
+        matches = re.findall(
+            r"""https?://[^\s"'<>]+|/veranstaltungen/[^\s"'<>]+""",
+            data
         )
 
-        page.wait_for_timeout(WAIT_AFTER_LOAD)
+        for match in matches:
+
+            url = normalize_url(match)
+
+            if url and is_event_url(url):
+                event_urls.add(url)
+
+
+# ==========================================
+# DYNAMIC CALENDAR LOADING
+# ==========================================
+
+def load_dynamic_content(page, event_urls):
+
+    previous_count = -1
+
+    for scroll_number in range(1, MAX_SCROLLS + 1):
+
+        # Scroll to the bottom to trigger lazy loading.
+        page.evaluate(
+            "window.scrollTo(0, document.body.scrollHeight)"
+        )
+
+        page.wait_for_timeout(2000)
+
+        collect_all_frame_links(page, event_urls)
+
+        # Check for common load-more / pagination controls.
+        buttons = page.locator("button").all()
+
+        for button in buttons:
+
+            try:
+                if not button.is_visible():
+                    continue
+
+                text = clean_text(button.inner_text(timeout=1000))
+
+                if not text:
+                    continue
+
+                if re.search(
+                    r"load more|mehr laden|weitere anzeigen|"
+                    r"mehr anzeigen|nächste|weiter",
+                    text,
+                    re.IGNORECASE
+                ):
+
+                    print("Clicking calendar button:", text)
+
+                    button.click(timeout=3000)
+                    page.wait_for_timeout(2000)
+
+                    collect_all_frame_links(page, event_urls)
+
+            except Exception:
+                continue
+
+        print(
+            f"Scroll {scroll_number}/{MAX_SCROLLS}: "
+            f"{len(event_urls)} event links found"
+        )
+
+        if len(event_urls) == previous_count:
+            print("No additional links found on this scroll.")
+
+        previous_count = len(event_urls)
+
+    page.evaluate("window.scrollTo(0, 0)")
+
+
+# ==========================================
+# OPEN LISTING AND CALENDAR
+# ==========================================
+
+def open_listing(page, url, event_urls):
+
+    print("\nOpening:", url)
+
+    try:
+
+        page.goto(
+            url,
+            wait_until="domcontentloaded",
+            timeout=60000
+        )
+
+        page.wait_for_timeout(5000)
 
         print("Page title:", page.title())
 
-        # Print iframe URLs for diagnosis.
-        iframe_urls = page.locator("iframe").evaluate_all(
-            "frames => frames.map(frame => frame.src)"
-        )
+        print("Frames found:")
 
-        for iframe_url in iframe_urls:
-            print("Iframe found:", iframe_url)
-
-        # Collect links from the main page.
-        collect_links(page, discovered_urls)
-
-        # Inspect same-domain iframes.
         for frame in page.frames:
-            if frame == page.main_frame:
-                continue
+            print("  ", frame.url)
 
-            frame_url = normalize_url(frame.url)
+        # Collect normal and embedded-frame links.
+        collect_all_frame_links(page, event_urls)
 
-            if not frame_url:
-                continue
-
-            try:
-                frame_links = frame.locator("a[href]").evaluate_all(
-                    """
-                    anchors => anchors.map(a => a.href)
-                    """
-                )
-
-                for link in frame_links:
-                    url = normalize_url(link)
-
-                    if url and is_event_url(url):
-                        discovered_urls.add(url)
-
-            except Exception:
-                pass
-
-        # Give dynamically loaded content another moment.
-        page.wait_for_timeout(3000)
-        collect_links(page, discovered_urls)
+        # Scroll to trigger dynamically loaded content.
+        load_dynamic_content(page, event_urls)
 
     except Exception as error:
-        print("Could not open listing:", error)
+
+        print("Listing error:", error)
 
 
-# --------------------------------------------------
+# ==========================================
 # OPTIONAL METADATA
-# --------------------------------------------------
+# ==========================================
 
-def optional_meta(page, selector, attribute="content"):
+def optional_meta(page, selector):
+
     try:
+
         return page.locator(selector).first.get_attribute(
-            attribute,
-            timeout=5000
+            "content",
+            timeout=3000
         )
+
     except Exception:
         return None
 
 
-# --------------------------------------------------
+# ==========================================
 # EXTRACT EVENT DETAILS
-# --------------------------------------------------
+# ==========================================
 
 def extract_event(page, event_url):
+
     page.goto(
         event_url,
         wait_until="domcontentloaded",
-        timeout=PAGE_TIMEOUT
+        timeout=60000
     )
 
     page.wait_for_timeout(1500)
 
-    body_text = page.locator("body").inner_text(timeout=15000)
+    body_text = page.locator("body").inner_text(
+        timeout=15000
+    )
 
     # Title
     title = None
 
     try:
+
         if page.locator("h1").count():
+
             title = clean_text(
                 page.locator("h1").first.inner_text()
             )
+
     except Exception:
         pass
 
@@ -245,7 +313,10 @@ def extract_event(page, event_url):
     # Description
     description = (
         optional_meta(page, 'meta[name="description"]')
-        or optional_meta(page, 'meta[property="og:description"]')
+        or optional_meta(
+            page,
+            'meta[property="og:description"]'
+        )
     )
 
     description = clean_text(description)
@@ -262,7 +333,7 @@ def extract_event(page, event_url):
     if image_url:
         image_url = urljoin(event_url, image_url)
 
-    # Date: DD.MM.YYYY
+    # Date
     date_match = re.search(
         r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b",
         body_text
@@ -271,13 +342,14 @@ def extract_event(page, event_url):
     start_date = None
 
     if date_match:
+
         day, month, year = date_match.groups()
 
         start_date = (
             f"{year}-{int(month):02d}-{int(day):02d}"
         )
 
-    # Time: 18:00 or 18.00
+    # Time
     time_match = re.search(
         r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b",
         body_text
@@ -286,40 +358,59 @@ def extract_event(page, event_url):
     start_time = None
 
     if time_match:
+
         start_time = (
             f"{int(time_match.group(1)):02d}:"
             f"{time_match.group(2)}"
         )
 
-    # Try to find a venue/address from structured metadata.
-    venue = (
-        optional_meta(page, 'meta[property="event:location"]')
-        or optional_meta(page, 'meta[itemprop="location"]')
+    # Category and price: basic text-based extraction.
+    category = None
+    price = None
+
+    price_match = re.search(
+        r"(?:ab\s*)?\d+(?:[,.]\d{2})?\s*€",
+        body_text,
+        re.IGNORECASE
     )
 
-    address = optional_meta(
-        page,
-        'meta[itemprop="streetAddress"]'
-    )
+    if price_match:
+        price = price_match.group(0)
 
-    # Keep the team's shared JSONL schema.
     record = {
+
         "source": SOURCE,
+
         "source_url": LISTING_URLS[0],
+
         "event_url": event_url,
+
         "title": title,
+
         "description": description,
+
         "start_date": start_date,
+
         "end_date": None,
+
         "start_time": start_time,
+
         "end_time": None,
-        "venue": clean_text(venue),
-        "address": clean_text(address),
+
+        "venue": None,
+
+        "address": None,
+
         "city": "Heidelberg",
-        "category": None,
-        "price": None,
+
+        "category": category,
+
+        "price": price,
+
         "booking_url": None,
+
         "image_url": image_url,
+
         "scraped_at": datetime.now().astimezone().isoformat(
             timespec="seconds"
         )
@@ -328,19 +419,44 @@ def extract_event(page, event_url):
     return record
 
 
-# --------------------------------------------------
-# SAVE RECORDS
-# --------------------------------------------------
+# ==========================================
+# SAVE JSONL
+# ==========================================
 
-def save_record(record, saved_urls):
-    """
-    Append each successful record immediately.
-    Avoid saving the same event URL twice.
-    """
+def load_existing_records():
 
-    event_url = record["event_url"]
+    existing = {}
 
-    if event_url in saved_urls:
+    if not OUTPUT_FILE.exists():
+        return existing
+
+    with OUTPUT_FILE.open(
+        "r",
+        encoding="utf-8"
+    ) as file:
+
+        for line in file:
+
+            try:
+
+                record = json.loads(line)
+
+                url = record.get("event_url")
+
+                if url:
+                    existing[url] = record
+
+            except json.JSONDecodeError:
+                continue
+
+    return existing
+
+
+def save_record(record, existing):
+
+    url = record["event_url"]
+
+    if url in existing:
         return False
 
     with OUTPUT_FILE.open(
@@ -352,42 +468,24 @@ def save_record(record, saved_urls):
             json.dumps(record, ensure_ascii=False) + "\n"
         )
 
-    saved_urls.add(event_url)
+    existing[url] = record
+
     return True
 
 
-# --------------------------------------------------
-# MAIN CRAWLER
-# --------------------------------------------------
+# ==========================================
+# MAIN
+# ==========================================
 
 def main():
 
     OUTPUT_DIR.mkdir(exist_ok=True)
 
-    # Read existing records to avoid duplicates on reruns.
-    saved_urls = set()
+    existing = load_existing_records()
 
-    if OUTPUT_FILE.exists():
-        with OUTPUT_FILE.open(
-            "r",
-            encoding="utf-8"
-        ) as file:
+    print("Existing records:", len(existing))
 
-            for line in file:
-                try:
-                    record = json.loads(line)
-
-                    if record.get("event_url"):
-                        saved_urls.add(record["event_url"])
-
-                except json.JSONDecodeError:
-                    continue
-
-    print("Existing records:", len(saved_urls))
-
-    discovered_urls = set()
-
-    # Capture event URLs returned in network JSON responses.
+    event_urls = set()
     network_urls = set()
 
     with sync_playwright() as playwright:
@@ -403,46 +501,27 @@ def main():
 
         page = context.new_page()
 
+        # Capture JSON API responses.
         def handle_response(response):
+
             try:
+
                 content_type = response.headers.get(
                     "content-type", ""
                 ).lower()
 
-                if (
-                    "json" in content_type
-                    or "javascript" in content_type
-                    or "text" in content_type
-                ):
-                    body = response.text()
+                if "json" not in content_type:
+                    return
 
-                    # Only inspect responses that might contain event data.
-                    if any(word in response.url.lower() for word in (
-                        "event",
-                        "veranstaltung",
-                        "calendar",
-                        "ajax",
-                        "api",
-                        "json"
-                    )):
-                        try:
-                            data = json.loads(body)
-                            extract_urls_from_json(
-                                data,
-                                network_urls
-                            )
-                        except Exception:
-                            # Also inspect plain text/HTML responses.
-                            matches = re.findall(
-                                r"""https?://[^\s"'<>]+|/veranstaltungen/[^\s"'<>]+""",
-                                body
-                            )
+                if response.status >= 400:
+                    return
 
-                            for match in matches:
-                                url = normalize_url(match)
+                data = response.json()
 
-                                if url and is_event_url(url):
-                                    network_urls.add(url)
+                extract_urls_from_json(
+                    data,
+                    network_urls
+                )
 
             except Exception:
                 pass
@@ -451,81 +530,87 @@ def main():
 
         print("\nStarting Heidelberg Marketing crawler...")
 
-        # Step 1: Open both official listing pages.
+        # Open both listing pages.
         for listing_url in LISTING_URLS:
-            open_listing_page(
+
+            open_listing(
                 page,
                 listing_url,
-                discovered_urls
+                event_urls
             )
 
-        # Step 2: Add links found in network responses.
-        discovered_urls.update(network_urls)
+        event_urls.update(network_urls)
 
-        print("\n--------------------------------")
-        print("Event links discovered:", len(discovered_urls))
-        print("--------------------------------")
+        print("\nTotal discovered event URLs:", len(event_urls))
 
-        # Step 3: Visit each genuine event page.
+        # Process event pages.
         processed = 0
 
-        while discovered_urls and processed < MAX_RECORDS:
+        for event_url in sorted(event_urls):
 
-            event_url = discovered_urls.pop()
+            if len(existing) >= MAX_RECORDS:
+                break
 
-            if event_url in saved_urls:
+            if event_url in existing:
                 continue
 
             processed += 1
 
             print(
-                f"\n[{processed}/{MAX_RECORDS}] Reading:",
+                f"\n[{processed}] Reading event:",
                 event_url
             )
 
             try:
+
                 record = extract_event(
                     page,
                     event_url
                 )
 
-                if not record["title"] and not record["description"]:
-                    print("Skipped: no usable event information.")
+                # Avoid navigation pages and empty pages.
+                if not record["title"]:
+                    print("Skipped: no event title.")
                     continue
 
-                if save_record(record, saved_urls):
+                if save_record(record, existing):
+
                     print("Saved:", record["title"])
 
                 else:
+
                     print("Duplicate skipped.")
 
-                # Some event pages link to related event pages.
-                collect_links(page, discovered_urls)
-
-                # Add any new network-discovered links.
-                discovered_urls.update(network_urls)
-
             except Exception as error:
-                print("Could not read event:", error)
+
+                print("Event error:", error)
+
+            time.sleep(DELAY_SECONDS)
 
         browser.close()
 
     print("\n================================")
-    print("CRAWL FINISHED")
+    print("CRAWLER FINISHED")
     print("================================")
-    print("New pages attempted:", processed)
-    print("Total unique records saved:", len(saved_urls))
-    print("Unprocessed discovered links:", len(discovered_urls))
-    print("Output file:", OUTPUT_FILE.resolve())
 
-    if len(saved_urls) < 800:
+    print("New pages attempted:", processed)
+
+    print("Total unique records:", len(existing))
+
+    print("Remaining discovered links:", len(event_urls))
+
+    print("Output:", OUTPUT_FILE.resolve())
+
+    if len(existing) < MAX_RECORDS:
+
         print(
-            "\nThe website did not provide 800 unique event pages "
-            "through the listing pages discovered."
+            "\nThe discovered website pages did not provide "
+            "800 unique event records."
         )
+
         print(
-            "Do not duplicate records to reach 800. "
-            "Additional legitimate sources would be needed."
+            "More event sources or a confirmed calendar API "
+            "may be required."
         )
 
 
