@@ -21,14 +21,12 @@ def clean_text(value):
 
 
 def optional_meta(page, selector, attribute="content"):
-    # Read metadata only if it exists. Never wait for a missing meta tag.
-    return page.locator("body").evaluate(
-        """(body, selector, attribute) => {
+    return page.evaluate(
+        """({selector, attribute}) => {
             const element = document.querySelector(selector);
             return element ? element.getAttribute(attribute) : null;
         }""",
-        selector,
-        attribute
+        {"selector": selector, "attribute": attribute}
     )
 
 
