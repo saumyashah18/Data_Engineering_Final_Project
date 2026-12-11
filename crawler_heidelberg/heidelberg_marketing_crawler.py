@@ -1,7 +1,7 @@
 
-import json
 import os
 import re
+import json
 import time
 from datetime import datetime
 from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
@@ -9,55 +9,69 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 from playwright.sync_api import sync_playwright
 
 
-# --------------------------------------------------
+# ==================================================
 # CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 SOURCE = "Heidelberg Marketing"
-
-BASE_URL = "https://www.heidelberg-marketing.de"
 
 CALENDAR_URL = (
     "https://www.heidelberg-marketing.de/"
     "veranstaltungen/veranstaltungskalender"
 )
 
-OUTPUT_FILE = "output/heidelberg_marketing_events.jsonl"
+API_URL = (
+    "https://mein.toubiz.de/api/v1/eventDates?"
+    "include%5B0%5D=mainImage&"
+    "include%5B1%5D=price&"
+    "sorting%5Bproperty%5D=date&"
+    "unlicensed=1&"
+    "includeRangeDates=0&"
+    "includeDateIntervals=0&"
+    "filter%5BclientIncludingManaged%5D=current&"
+    "filter%5Belement%5D=&"
+    "filter%5Bdate%5D%5Bafter%5D=today&"
+    "filter%5Bdate%5D%5Bbefore%5D=&"
+    "filter%5Bdate%5D%5BincludeOnDemand%5D=1&"
+    "preview=266x312&"
+    "pagination%5BpageSize%5D=12&"
+    "pagination%5Bpage%5D=1&"
+    "withChannelContext=1&"
+    "language=de"
+)
 
+OUTPUT_FILE = "output/heidelberg_marketing_events.jsonl"
 RAW_FOLDER = "output/api_pages"
 
 PAGE_SIZE = 12
-
-WAIT_SECONDS = 3
-
 MAX_PAGES = 500
+WAIT_SECONDS = 2
 
 
-# --------------------------------------------------
-# HELPER FUNCTIONS
-# --------------------------------------------------
+# ==================================================
+# GENERAL HELPERS
+# ==================================================
 
 def get_text(value):
-    """Convert strings or nested API values into readable text."""
 
     if value is None:
         return None
 
     if isinstance(value, str):
         value = value.strip()
-        return value if value else None
+        return value or None
 
     if isinstance(value, (int, float)):
         return str(value)
 
     if isinstance(value, list):
-        values = [get_text(v) for v in value]
-        return "; ".join(v for v in values if v) or None
+        parts = [get_text(x) for x in value]
+        return "; ".join(x for x in parts if x) or None
 
     if isinstance(value, dict):
         for key in [
             "name", "title", "text", "value",
-            "description", "label", "url"
+            "label", "description", "url"
         ]:
             if value.get(key) is not None:
                 result = get_text(value[key])
@@ -67,14 +81,13 @@ def get_text(value):
     return None
 
 
-def get_first(obj, keys):
-    """Return the first available value from a dictionary."""
+def first_value(data, keys):
 
-    if not isinstance(obj, dict):
+    if not isinstance(data, dict):
         return None
 
     for key in keys:
-        value = obj.get(key)
+        value = data.get(key)
 
         if value is not None and value != "":
             return value
@@ -82,101 +95,7 @@ def get_first(obj, keys):
     return None
 
 
-def normalize_date(value):
-    """Convert common API date formats to YYYY-MM-DD."""
-
-    if value is None:
-        return None
-
-    if isinstance(value, dict):
-        value = get_first(value, ["date", "value", "start", "$date"])
-
-    if not isinstance(value, str):
-        return None
-
-    value = value.strip()
-
-    if not value:
-        return None
-
-    # ISO date or datetime
-    try:
-        return datetime.fromisoformat(
-            value.replace("Z", "+00:00")
-        ).date().isoformat()
-    except ValueError:
-        pass
-
-    # Other common date formats
-    for fmt in [
-        "%d.%m.%Y",
-        "%Y/%m/%d",
-        "%d-%m-%Y"
-    ]:
-        try:
-            return datetime.strptime(value, fmt).date().isoformat()
-        except ValueError:
-            continue
-
-    return None
-
-
-def normalize_time(value):
-    """Convert time values to HH:MM."""
-
-    if value is None:
-        return None
-
-    if not isinstance(value, str):
-        return None
-
-    value = value.strip()
-
-    match = re.search(r"\b(\d{1,2}):(\d{2})", value)
-
-    if match:
-        return f"{int(match.group(1)):02d}:{match.group(2)}"
-
-    return None
-
-
-def get_event_list(data):
-    """
-    Find the list of event-date records in the API response.
-    Event-date records contain a nested 'event' object.
-    """
-
-    matches = []
-
-    def search(obj):
-        if isinstance(obj, dict):
-
-            for value in obj.values():
-                search(value)
-
-        elif isinstance(obj, list):
-
-            if obj and all(
-                isinstance(item, dict) and
-                isinstance(item.get("event"), dict)
-                for item in obj
-            ):
-                matches.append(obj)
-
-            for item in obj:
-                search(item)
-
-    search(data)
-
-    if not matches:
-        return []
-
-    return max(matches, key=len)
-
-
-def make_absolute_url(value):
-    if not value:
-        return None
+def absolute_url(value):
 
     value = get_text(value)
 
@@ -187,7 +106,7 @@ def make_absolute_url(value):
         return "https:" + value
 
     if value.startswith("/"):
-        return BASE_URL + value
+        return "https://www.heidelberg-marketing.de" + value
 
     if value.startswith("http://") or value.startswith("https://"):
         return value
@@ -195,27 +114,91 @@ def make_absolute_url(value):
     return None
 
 
-def extract_image(event):
-    image = get_first(
-        event,
-        ["mainImage", "image", "imageUrl", "images"]
-    )
+def normalize_date(value):
 
-    if isinstance(image, list):
-        image = image[0] if image else None
-
-    if isinstance(image, dict):
-        image = get_first(
-            image,
-            ["url", "src", "original", "large", "preview"]
+    if isinstance(value, dict):
+        value = first_value(
+            value, ["date", "value", "start", "$date"]
         )
 
-    return make_absolute_url(image)
+    if not isinstance(value, str):
+        return None
+
+    value = value.strip()
+
+    if not value:
+        return None
+
+    try:
+        return datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        ).date().isoformat()
+    except ValueError:
+        pass
+
+    for fmt in ["%d.%m.%Y", "%Y/%m/%d", "%d-%m-%Y"]:
+        try:
+            return datetime.strptime(value, fmt).date().isoformat()
+        except ValueError:
+            pass
+
+    return None
 
 
-# --------------------------------------------------
-# MAP API EVENT TO COMMON JSONL SCHEMA
-# --------------------------------------------------
+def normalize_time(value):
+
+    if not isinstance(value, str):
+        return None
+
+    match = re.search(r"\b(\d{1,2}):(\d{2})", value)
+
+    if match:
+        return (
+            f"{int(match.group(1)):02d}:"
+            f"{match.group(2)}"
+        )
+
+    return None
+
+
+# ==================================================
+# FIND EVENT RECORDS IN API RESPONSE
+# ==================================================
+
+def find_event_records(data):
+
+    candidates = []
+
+    def walk(obj):
+
+        if isinstance(obj, dict):
+
+            for value in obj.values():
+                walk(value)
+
+        elif isinstance(obj, list):
+
+            if obj and all(
+                isinstance(item, dict)
+                and isinstance(item.get("event"), dict)
+                for item in obj
+            ):
+                candidates.append(obj)
+
+            for item in obj:
+                walk(item)
+
+    walk(data)
+
+    if not candidates:
+        return []
+
+    return max(candidates, key=len)
+
+
+# ==================================================
+# MAP API RECORD TO COMMON JSONL SCHEMA
+# ==================================================
 
 def map_event(record):
 
@@ -225,50 +208,53 @@ def map_event(record):
         event = {}
 
     title = get_text(
-        get_first(event, ["name", "title", "headline"])
+        first_value(event, ["name", "title", "headline"])
     )
 
     if not title:
         title = get_text(
-            get_first(record, ["name", "title"])
+            first_value(record, ["name", "title"])
         )
 
     if not title:
         return None
 
     description = get_text(
-        get_first(
+        first_value(
             event,
-            ["description", "shortDescription", "teaser", "text"]
+            [
+                "description",
+                "shortDescription",
+                "teaser",
+                "text"
+            ]
         )
     )
 
-    # Event date and time
     start_date = normalize_date(
-        get_first(
+        first_value(
             record,
             ["date", "startDate", "dateFrom", "start"]
         )
     )
 
     end_date = normalize_date(
-        get_first(
+        first_value(
             record,
             ["endDate", "dateTo", "end"]
         )
     )
 
     start_time = normalize_time(
-        get_first(record, ["startAt", "startTime"])
+        first_value(record, ["startAt", "startTime"])
     )
 
     end_time = normalize_time(
-        get_first(record, ["endAt", "endTime"])
+        first_value(record, ["endAt", "endTime"])
     )
 
-    # Location
     venue = get_text(
-        get_first(
+        first_value(
             record,
             ["eventLocationName", "venue", "locationName"]
         )
@@ -276,14 +262,14 @@ def map_event(record):
 
     if not venue:
         venue = get_text(
-            get_first(
+            first_value(
                 event,
                 ["eventLocationName", "venue", "locationName"]
             )
         )
 
     address = get_text(
-        get_first(
+        first_value(
             record,
             ["eventLocationAddress", "address"]
         )
@@ -291,17 +277,15 @@ def map_event(record):
 
     if not address:
         address = get_text(
-            get_first(event, ["eventLocationAddress", "address"])
+            first_value(event, ["eventLocationAddress", "address"])
         )
 
-    # Category
     category = get_text(
-        get_first(event, ["category", "categories"])
+        first_value(event, ["category", "categories"])
     )
 
-    # Price
     price = get_text(
-        get_first(
+        first_value(
             record,
             ["price", "prices", "marketingPrices",
              "marketingPriceComment"]
@@ -310,42 +294,48 @@ def map_event(record):
 
     if not price:
         price = get_text(
-            get_first(event, ["price", "prices"])
+            first_value(event, ["price", "prices"])
         )
 
-    # Booking URL
-    booking_url = make_absolute_url(
-        get_first(
+    booking_url = absolute_url(
+        first_value(
             event,
             ["bookingUrl", "bookingURL", "voucherUrl"]
         )
     )
 
-    # Event URL
-    event_url = make_absolute_url(
-        get_first(
+    event_url = absolute_url(
+        first_value(
             event,
             ["url", "requestUrl", "eventUrl", "canonicalUrl"]
         )
     )
 
     if not event_url:
-        event_url = make_absolute_url(
-            get_first(record, ["url", "eventUrl"])
+        event_url = absolute_url(
+            first_value(record, ["url", "eventUrl"])
         )
 
-    # City
     client = event.get("client", {})
 
     if not isinstance(client, dict):
         client = {}
 
-    city = get_text(
-        get_first(client, ["name"])
+    city = get_text(first_value(client, ["name"]))
+
+    image = first_value(
+        event, ["mainImage", "image", "imageUrl", "images"]
     )
 
-    # Image
-    image_url = extract_image(event)
+    if isinstance(image, list):
+        image = image[0] if image else None
+
+    if isinstance(image, dict):
+        image = first_value(
+            image, ["url", "src", "original", "large", "preview"]
+        )
+
+    image_url = absolute_url(image)
 
     return {
         "source": SOURCE,
@@ -368,13 +358,58 @@ def map_event(record):
     }
 
 
-# --------------------------------------------------
-# API PAGINATION
-# --------------------------------------------------
+# ==================================================
+# LOAD EXISTING JSONL RECORDS
+# ==================================================
 
-def change_page_number(url, page_number):
+def record_key(record):
 
-    parsed = urlparse(url)
+    if record.get("event_url"):
+        return record["event_url"].rstrip("/").lower()
+
+    return "|".join([
+        str(record.get("title") or "").strip().lower(),
+        str(record.get("start_date") or ""),
+        str(record.get("start_time") or ""),
+        str(record.get("venue") or "").strip().lower()
+    ])
+
+
+def load_existing():
+
+    records = {}
+
+    if not os.path.exists(OUTPUT_FILE):
+        return records
+
+    with open(OUTPUT_FILE, "r", encoding="utf-8") as file:
+
+        for line in file:
+
+            try:
+                record = json.loads(line)
+
+                if not isinstance(record, dict):
+                    continue
+
+                if not record.get("title"):
+                    continue
+
+                records[record_key(record)] = record
+
+            except json.JSONDecodeError:
+                print("Warning: Skipping an invalid JSONL line.")
+
+    return records
+
+
+# ==================================================
+# UPDATE PAGE NUMBER IN API URL
+# ==================================================
+
+def make_page_url(page_number):
+
+    parsed = urlparse(API_URL)
 
     params = parse_qsl(
         parsed.query,
@@ -382,25 +417,70 @@ def change_page_number(url, page_number):
     )
 
     updated = []
+    found = False
 
     for key, value in params:
 
         if key == "pagination[page]":
             updated.append((key, str(page_number)))
+            found = True
         else:
             updated.append((key, value))
 
-    if not any(k == "pagination[page]" for k, v in updated):
+    if not found:
         updated.append(("pagination[page]", str(page_number)))
 
-    new_query = urlencode(updated)
+    return urlunparse(
+        parsed._replace(query=urlencode(updated))
+    )
 
-    return urlunparse(parsed._replace(query=new_query))
+
+# ==================================================
+# LOAD PREVIOUSLY CAPTURED API JSON
+# ==================================================
+
+def load_saved_api_page():
+
+    import glob
+
+    files = sorted(
+        glob.glob("output/event_api_*.json")
+    )
+
+    candidates = []
+
+    for filename in files:
+
+        try:
+            with open(filename, "r", encoding="utf-8") as file:
+                data = json.load(file)
+
+            records = find_event_records(data)
+
+            print(
+                f"Saved response: {filename} "
+                f"({len(records)} event-date records)"
+            )
+
+            if records:
+                candidates.append((data, len(records)))
+
+        except (json.JSONDecodeError, OSError) as error:
+            print("Could not read", filename, error)
+
+    if not candidates:
+        return None
+
+    return max(candidates, key=lambda x: x[1])[0]
 
 
-def fetch_next_page(page, api_url, page_number):
+# ==================================================
+# FETCH API PAGE THROUGH BROWSER SESSION
+# ==================================================
 
-    next_url = change_page_number(api_url, page_number)
+def fetch_page(page, page_number):
+
+    url = make_page_url(page_number)
 
     print(f"\nRequesting API page {page_number}...")
 
@@ -416,11 +496,9 @@ def fetch_next_page(page, api_url, page_number):
                     }
                 });
 
-                const text = await response.text();
-
                 return {
                     status: response.status,
-                    text: text
+                    text: await response.text()
                 };
 
             } catch (error) {
@@ -431,184 +509,144 @@ def fetch_next_page(page, api_url, page_number):
             }
         }
         """,
-        next_url
+        url
     )
 
     if result["status"] != 200:
-        print("API request failed:", result["status"])
-        print(result["text"][:500])
+        print("API status:", result["status"])
+        print("Response:", result["text"][:500])
         return None
 
     try:
         return json.loads(result["text"])
     except json.JSONDecodeError:
-        print("API did not return valid JSON.")
+        print("API response was not valid JSON.")
         return None
 
 
-# --------------------------------------------------
-# LOAD EXISTING RECORDS
-# --------------------------------------------------
-
-def load_existing_records():
-
-    existing = {}
-
-    if not os.path.exists(OUTPUT_FILE):
-        return existing
-
-    with open(OUTPUT_FILE, "r", encoding="utf-8") as file:
-
-        for line in file:
-
-            try:
-                record = json.loads(line)
-
-                title = record.get("title")
-
-                # Remove the known non-event partner page
-                if record.get("event_url", "").rstrip("/").endswith(
-                    "/partner-werden"
-                ):
-                    continue
-
-                if not title:
-                    continue
-
-                key = (
-                    record.get("event_url")
-                    or (
-                        str(title).lower(),
-                        record.get("start_date"),
-                        record.get("venue")
-                    )
-                )
-
-                existing[key] = record
-
-            except (json.JSONDecodeError, AttributeError):
-                continue
-
-    return existing
-
-
-# --------------------------------------------------
-# MAIN CRAWLER
-# --------------------------------------------------
+# ==================================================
+# MAIN
+# ==================================================
 
 def main():
 
     os.makedirs("output", exist_ok=True)
     os.makedirs(RAW_FOLDER, exist_ok=True)
 
-    existing = load_existing_records()
+    existing = load_existing()
 
     print("Existing valid records:", len(existing))
     print("Starting Heidelberg Marketing API crawler...")
 
-    captured_responses = []
+    captured = []
 
     with sync_playwright() as p:
 
         browser = p.chromium.launch(headless=True)
 
-        context = browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (X11; Linux x86_64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/120.0.0.0 Safari/537.36"
-            )
-        )
+        context = browser.new_context()
 
         page = context.new_page()
 
-        def capture_api(response):
+        # Capture event API responses if the page loads them.
+        def on_response(response):
 
             if "eventDates" not in response.url:
                 return
 
+            if response.status != 200:
+                print("Captured API status:", response.status)
+                return
+
             try:
-                if response.status != 200:
-                    print(
-                        "Event API response status:",
-                        response.status
-                    )
-                    return
-
                 data = response.json()
+                count = len(find_event_records(data))
 
-                records = get_event_list(data)
-
-                captured_responses.append({
-                    "url": response.url,
-                    "data": data,
-                    "count": len(records)
-                })
+                captured.append(data)
 
                 print(
-                    "Captured event API response:",
-                    len(records),
-                    "records"
+                    "Captured API response:",
+                    count,
+                    "event-date records"
                 )
 
             except Exception as error:
-                print("Could not capture API response:", error)
+                print("Could not parse captured response:", error)
 
-        page.on("response", capture_api)
+        page.on("response", on_response)
 
         print("\nOpening calendar:", CALENDAR_URL)
 
-        page.goto(
-            CALENDAR_URL,
-            wait_until="domcontentloaded",
-            timeout=60000
-        )
+        try:
+            page.goto(
+                CALENDAR_URL,
+                wait_until="domcontentloaded",
+                timeout=60000
+            )
 
-        page.wait_for_timeout(12000)
+            page.wait_for_timeout(12000)
 
-        # The website may return more than one eventDates request.
-        # Choose the response containing the largest event list.
-        if not captured_responses:
+        except Exception as error:
+            print("Calendar navigation warning:", error)
 
-            print("\nNo event API response was captured.")
-            print("Check whether the calendar loaded successfully.")
+        # First use a response from this browser session.
+        first_page = None
+
+        if captured:
+            first_page = max(
+                captured,
+                key=lambda data: len(find_event_records(data))
+            )
+            print("\nUsing live browser API response.")
+
+        # If no live response, reuse the previously saved JSON.
+        if first_page is None:
+            print("\nNo live API response detected.")
+            print("Trying previously captured JSON files...")
+
+            first_page = load_saved_api_page()
+
+        if first_page is None:
+            print(
+                "\nNo usable first page was found. "
+                "Crawler stopped without changing the JSONL file."
+            )
             browser.close()
             return
 
-        first_response = max(
-            captured_responses,
-            key=lambda item: item["count"]
-        )
-
-        api_url = first_response["url"]
-
-        print("\nSelected API response.")
-        print("First page records:", first_response["count"])
-
-        all_new_records = []
-        seen_keys = set()
+        all_records = dict(existing)
+        total_api_records = 0
 
         for page_number in range(1, MAX_PAGES + 1):
 
             if page_number == 1:
-                data = first_response["data"]
+                data = first_page
             else:
-                data = fetch_next_page(
-                    page,
-                    api_url,
-                    page_number
-                )
+                data = fetch_page(page, page_number)
 
             if data is None:
+                print("Could not fetch another page. Stopping.")
                 break
 
-            # Save original API response for checking/debugging
-            raw_path = os.path.join(
+            api_records = find_event_records(data)
+
+            if not api_records:
+                print("No more event records. Pagination finished.")
+                break
+
+            total_api_records += len(api_records)
+
+            print(
+                f"Page {page_number}: "
+                f"{len(api_records)} event-date records"
+            )
+
+            raw_file = os.path.join(
                 RAW_FOLDER,
                 f"page_{page_number}.json"
             )
 
-            with open(raw_path, "w", encoding="utf-8") as file:
+            with open(raw_file, "w", encoding="utf-8") as file:
                 json.dump(
                     data,
                     file,
@@ -616,73 +654,36 @@ def main():
                     indent=2
                 )
 
-            api_records = get_event_list(data)
-
-            if not api_records:
-                print("No more event records. Pagination finished.")
-                break
-
-            print(
-                f"Page {page_number}: "
-                f"{len(api_records)} event-date records"
-            )
+            new_on_page = 0
 
             for item in api_records:
 
                 mapped = map_event(item)
 
-                if not mapped:
+                if mapped is None:
                     continue
 
-                key = (
-                    mapped["event_url"]
-                    or (
-                        mapped["title"].lower(),
-                        mapped["start_date"],
-                        mapped["start_time"],
-                        mapped["venue"]
-                    )
-                )
+                key = record_key(mapped)
 
-                if key in seen_keys or key in existing:
-                    continue
+                if key not in all_records:
+                    all_records[key] = mapped
+                    new_on_page += 1
 
-                seen_keys.add(key)
-                all_new_records.append(mapped)
+            print("New unique records on this page:", new_on_page)
+            print("Total unique records so far:", len(all_records))
 
-            # Stop when the API returns fewer records than the page size.
             if len(api_records) < PAGE_SIZE:
-                print("Last API page reached.")
+                print("Fewer than 12 records returned. Last page reached.")
                 break
 
             time.sleep(WAIT_SECONDS)
 
         browser.close()
 
-    # --------------------------------------------------
-    # SAVE JSONL
-    # --------------------------------------------------
-
-    combined = dict(existing)
-
-    for record in all_new_records:
-
-        key = (
-            record["event_url"]
-            or (
-                record["title"].lower(),
-                record["start_date"],
-                record["start_time"],
-                record["venue"]
-            )
-        )
-
-        combined[key] = record
-
+    # Save the combined JSONL file.
     with open(OUTPUT_FILE, "w", encoding="utf-8") as file:
 
-        for record in combined.values():
-
+        for record in all_records.values():
             file.write(
                 json.dumps(record, ensure_ascii=False) + "\n"
             )
@@ -691,9 +692,9 @@ def main():
     print("CRAWLING FINISHED")
     print("=" * 50)
 
-    print("New unique records:", len(all_new_records))
-    print("Total unique records:", len(combined))
-    print("Output:", OUTPUT_FILE)
+    print("API event-date records read:", total_api_records)
+    print("Total unique JSONL records:", len(all_records))
+    print("Output file:", OUTPUT_FILE)
     print("Raw API pages:", RAW_FOLDER)
 
 
