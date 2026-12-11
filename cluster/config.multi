@@ -1,10 +1,10 @@
-
 HDFS-SITE.XML_dfs.replication=2
 HDFS-SITE.XML_dfs.namenode.heartbeat.recheck-interval=10000
 HDFS-SITE.XML_dfs.heartbeat.interval=3
 HDFS-SITE.XML_dfs.client.use.datanode.hostname=true
 HDFS-SITE.XML_dfs.datanode.use.datanode.hostname=true
 HDFS-SITE.XML_dfs.namenode.datanode.registration.ip-hostname-check=false
+HDFS-SITE.XML_dfs.datanode.data.dir.perm=777
 MAPRED-SITE.XML_mapreduce.framework.name=yarn
 MAPRED-SITE.XML_yarn.app.mapreduce.am.env=HADOOP_MAPRED_HOME=/opt/hadoop
 MAPRED-SITE.XML_mapreduce.map.env=HADOOP_MAPRED_HOME=/opt/hadoop

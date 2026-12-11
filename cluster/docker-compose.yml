@@ -1,22 +1,26 @@
-
 services:
   namenode:
     profiles: ["master"]
     image: apache/hadoop:3
     network_mode: host
+    restart: unless-stopped
     command: ["hdfs", "namenode"]
     env_file: [./config.multi]
     environment:
-      ENSURE_NAMENODE_DIR: "/tmp/hadoop-root/dfs/name"
+      ENSURE_NAMENODE_DIR: "/data/name"
       CORE-SITE.XML_fs.defaultFS: "hdfs://${MASTER_IP}:8020"
+      HDFS-SITE.XML_dfs.namenode.name.dir: "file:///data/name"
       HDFS-SITE.XML_dfs.namenode.rpc-address: "${MASTER_IP}:8020"
       HDFS-SITE.XML_dfs.namenode.rpc-bind-host: "0.0.0.0"
       HDFS-SITE.XML_dfs.namenode.http-bind-host: "0.0.0.0"
+    volumes:
+      - ./data/namenode:/data
 
   resourcemanager:
     profiles: ["master"]
     image: apache/hadoop:3
     network_mode: host
+    restart: unless-stopped
     command: ["yarn", "resourcemanager"]
     env_file: [./config.multi]
     environment:
@@ -26,15 +30,20 @@ services:
   datanode:
     image: apache/hadoop:3
     network_mode: host
+    restart: unless-stopped
     command: ["hdfs", "datanode"]
     env_file: [./config.multi]
     environment:
       CORE-SITE.XML_fs.defaultFS: "hdfs://${MASTER_IP}:8020"
       HDFS-SITE.XML_dfs.datanode.hostname: "${MY_IP}"
+      HDFS-SITE.XML_dfs.datanode.data.dir: "file:///data/datanode"
+    volumes:
+      - ./data/datanode:/data/datanode
 
   nodemanager:
     image: apache/hadoop:3
     network_mode: host
+    restart: unless-stopped
     command: ["yarn", "nodemanager"]
     env_file: [./config.multi]
     environment:
