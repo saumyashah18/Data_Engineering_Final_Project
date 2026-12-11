@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlparse
 from playwright.sync_api import sync_playwright
 
 SOURCE = "Heidelberg Marketing"
-SOURCE_URL = "https://www.heidelberg-marketing.de/"
+SOURCE_URL = "https://www.heidelberg-marketing.de/veranstaltungen/veranstaltungskalender"
 LISTING_URL = "https://www.heidelberg-marketing.de/veranstaltungen"
 
 OUTPUT_DIR = Path("output")
