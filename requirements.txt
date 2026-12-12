@@ -1,3 +1,4 @@
 playwright
 hdfs
 pandas
+python-dotenv
