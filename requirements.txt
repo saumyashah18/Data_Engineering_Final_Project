@@ -2,3 +2,4 @@ playwright
 hdfs
 pandas
 python-dotenv
+psycopg2-binary
