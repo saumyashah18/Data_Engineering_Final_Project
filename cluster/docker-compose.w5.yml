@@ -1,0 +1,36 @@
+services:
+  ts-w5:
+    image: tailscale/tailscale:latest
+    container_name: ts-w5
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: "${TS_AUTHKEY}"
+      TS_HOSTNAME: "de1-w5"
+      TS_STATE_DIR: "/var/lib/tailscale"
+    volumes:
+      - ts_w5_state:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+
+  datanode5:
+    image: apache/hadoop:3
+    container_name: cluster-datanode-w5
+    network_mode: "service:ts-w5"
+    depends_on:
+      - ts-w5
+    restart: unless-stopped
+    user: root
+    command: ["hdfs", "datanode"]
+    env_file: [./config.multi]
+    environment:
+      CORE-SITE.XML_fs.defaultFS: "hdfs://${MASTER_IP}:8020"
+      HDFS-SITE.XML_dfs.datanode.hostname: "${W5_IP}"
+      HDFS-SITE.XML_dfs.datanode.data.dir: "file:///data/datanode"
+    volumes:
+      - ./data/datanode5:/data/datanode
+
+volumes:
+  ts_w5_state:
